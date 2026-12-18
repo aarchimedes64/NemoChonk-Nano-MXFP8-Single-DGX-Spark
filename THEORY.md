@@ -1,0 +1,83 @@
+# Bandwidth ceiling for NemoChonk-Nano-95B-A7B-Preview on one DGX Spark
+
+This file is the ceiling step from [inference-optimisation](https://github.com/sybil-solutions/inference-optimisation-skill). Decode is limited by how many bytes each token reads. The numbers below are that arithmetic. They are not a benchmark of this recipe: the model was not loaded here, and no GEMM or copy bandwidth was measured on the machine that will serve it.
+
+Re-run the decode table with the skill's `scripts/ceiling.py` and [`theory/ceiling.json`](theory/ceiling.json). `peak_tflops` is 0 in the JSON because no GEMM peak was measured, so the prefill lines are 0 and are not a ceiling.
+
+## Hardware figure used
+
+DGX Spark is a GB10 with 128 GB of unified LPDDR5X. NVIDIA's bus peak is 273 GB/s. A published idle CUDA copy of a 128 MB buffer on GB10 measured 229 GB/s ([NVIDIA developer forum](https://forums.developer.nvidia.com/t/the-ddr-bandwidth-is-significantly-lower-than-the-claimed-273gb-s/363238), March 2026). The ceilings use 229 GB/s. Scaling them by 273/229 raises every entry about 19% if you prefer the spec sheet. Clocks under load were not measured.
+
+## Precision, honestly named
+
+The repository is named MXFP8 because that is the checkpoint's **training** precision (the card: trained "at MXFP8 precision" with Muon). What decode reads at inference is narrower, from [`params.json`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/params.json) at `734979ee6f2e51b194a223139ce58b00f7a6dde2`:
+
+- routed experts: MXFP4 (`moe.experts_fake_quant: "mxfp4"`, `converted.PackMxfp4RoutedExperts: true`),
+- everything else quantized: block FP8 e4m3 with UE8M0 scales (`qformat_weight: "fp8_e4m3"`, `quantize_attn_projections: true`),
+- KV and the DSA indexer: FP8 (`dsa.fp8_kv_cache`, `dsa.fp8_indexer`).
+
+## What one token reads
+
+The repo total at the pinned revision is 63,324,110,958 bytes across four `consolidated-*.safetensors` shards plus the index, `params.json`, and `tekken.json` (~33.5 MB tokenizer). **The safetensors headers were not read here**, so the split below is config arithmetic, not a header sum — the first thing to do on a Spark is confirm it against `consolidated.safetensors.index.json`:
+
+| Component | GB (estimated) | Read on a text decode step |
+| --- | ---: | --- |
+| Routed experts, 512 per layer × 72 layers, MXFP4 | ≈ 56.3 | 10 of 512 + latent routing |
+| Attention (28 DSA layers), GDP (32 layers), conv, norms | ≈ 1.9 | all |
+| Shared experts (1 per layer) + routers | ≈ 1.3 | all |
+| LM head (untied, 262,144 × 3072, FP8) | 0.805 | all |
+| Token embedding (same shape) | 0.805 | one row |
+| Vision encoder (30 layers, 2048 hidden) | ≈ 1.4 | only when an image is processed |
+| MTP module (1 MoE layer, depth 3) | ≈ 0.5 | draft steps only |
+
+Always-read dense bytes, including the LM head, are about 4.0 GB. Active routed experts add 56.3 × 10/512 ≈ 1.10 GB. Short-context target traffic is about 5.1 GB per forward, which is consistent with the card's 6.7 B active parameters averaging below 1 byte each thanks to MXFP4 experts.
+
+The draft module is one MoE layer; its active cost at 10 of 512 experts is estimated at 0.12 GB, and it re-reads the same 0.805 GB LM head per draft position (shared with the target — confirm on boot logs). `theory/ceiling.json` uses those numbers. **The acceptance lengths (1.8 at one draft, 2.5 at three) are assumptions, not measurements.** The checkpoint trains MTP from scratch at depth 3, so acceptance should be good, but nobody has published a GB10 sweep for this checkpoint.
+
+KV bytes: the DSA full-attention layers are MQA (1 KV head, head_dim 256), so K+V at FP8 is 512 bytes per token per layer, and the FP8 DSA indexer (4 heads × 128) adds another 512 — 1,024 bytes per token per attention layer. `hybrid_layer_pattern` in `params.json` parses to 28 `E` entries against a 72-layer config, so the 28-layer count is another estimate: confirm it against the engine's KV-size line at boot before quoting anything downstream. At 28 layers: 28,672 bytes per token — 7.52 GB for a 262,144-token stream, 30.06 GB for a full 1M stream. Block padding, GDP recurrent-state slots, and MTP state make the engine's pool larger than the payload.
+
+## Decode ceiling at 229 GB/s
+
+Single stream, aggregate tokens/s. Each column is the context length the KV read is charged at. KV is charged per verified row.
+
+| Drafts | Accepted length (assumed) | 4K | 32K | 128K | 256K |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1.00 | 44 | 38 | 26 | 18 |
+| 1 | 1.8 | 56 | 46 | 28 | 19 |
+| 3 | 2.5 | 50 | 39 | 22 | 14 |
+
+One draft is the highest short-context ceiling, and three drafts fall below it even with the optimistic 2.5 acceptance — the same ordering as the published GB10 sweep on the sibling Qwen4 recipe. That is the arithmetic behind `MTP_TOKENS=1`, against the card's datacenter default of 3. If measured acceptance at three drafts is far better than 2.5, the ordering can flip; that is exactly the A/B the skill's loop is for.
+
+At four streams the same formula gives short-context bounds near 420 tok/s with drafts off and 390 with one draft, assuming the whole 229 GB/s goes to useful traffic. They are bounds, not targets.
+
+## What that fixes in the launch command
+
+- **The Mistral native loader trio.** The checkpoint ships `consolidated-*.safetensors` + `params.json` + `tekken.json`, not the HF-transformers layout. `--tokenizer-mode mistral --config-format mistral --load-format mistral` (with `mistral-common >= 2.0.0rc1`) is what makes the card's serve command work. Quantization is auto-detected from the checkpoint; no `--quantization` flag, per the card.
+- **FP8 KV.** The checkpoint's own config asks for it (`dsa.fp8_kv_cache`, `dsa.fp8_indexer`). `--kv-cache-dtype fp8`.
+- **One MTP draft.** The card serves at 3 on datacenter cards where the draft LM head is nearly free. On a 229 GB/s bus it is not; the ceiling table orders 1 above 3 at every context. `MTP_TOKENS` is one environment variable for the sweep.
+- **Utilization 0.75 and eight sequences.** The budget is 0.75 × 128 GB ≈ 96 GB; weights, vision encoder, and activation overhead take roughly the first 70 GB, leaving a KV pool on the order of 25–30 GB — about 900K–1M cache tokens, i.e. three to four full 256K streams. Eight concurrent requests fit when they are chat-length. vLLM compares `gpu_memory_utilization` against free host memory on unified memory; leave headroom rather than pushing toward the freeze zone.
+- **Served window 262,144, not 1M.** The native window is 1,048,576, and the card's command uses it; a single 1M stream would claim ~30 GB of KV by itself and the ceiling there is ~9 tok/s even with one draft. This recipe serves 256K and does not claim the full window. A short request still reads KV only for its own tokens.
+- **Prefix caching, persisted compile caches, and a 1800 s engine-ready timeout.** The first start JIT-compiles SM121 kernels (FlashInfer, Triton, torch); the Hugging Face, vLLM, FlashInfer, Triton, and Torch caches are bind-mounted so that work survives container recreation.
+
+## Unverified on GB10
+
+The [Mistral fork](https://github.com/mistral/Mistral5-NemoChonk-Preview) validates SM90 / SM100 / SM103. GB10 is SM121 and appears nowhere in the fork's tested matrix; the fork itself calls its serve path "a reference implementation". Concretely unverified from this checkout:
+
+1. that the card's precompiled wheel (commit `5443de9e…`) exists for CUDA aarch64 at all — if it does not, build with `INSTALL_MODE=source` and `TORCH_CUDA_ARCH_LIST=12.1`;
+2. that the MXFP4 grouped-GEMM MoE path, the DSA indexer, and the GDP/mamba2 linear-attention kernels have SM121 builds or JIT fallbacks;
+3. that MTP at depth 3 runs on SM121, or only the target model does.
+
+The failure modes to expect are missing-kernel errors at boot rather than wrong results. `LANGUAGE_MODEL_ONLY=1` and `MTP_TOKENS=0` are the two fastest ways to shrink the untested surface while triaging a boot failure.
+
+## Not measured here
+
+Load, chat, reasoning, tools, vision, long-context retrieval, decode, prefill, startup, and peak memory. No MTP acceptance was measured. A hill-climb on the Spark would start from this command, change one flag at a time, and keep a result only when it beats the controls on both sides.
+
+Levers still open, in the order the skill ranks them:
+
+- **Prefix-cache hits on a long document.** Caching is already on. The second turn over the same 256K prompt should skip the prefill. Confirm `cached_tokens` is greater than 0 before looking at kernels.
+- **MTP acceptance, then draft count.** Measure `acceptance_length` from the server stats at 1, 2, and 3 drafts before trusting either the card's 3 or this file's 1.
+- **Draft LM-head pruning.** The draft step rereads the full 0.805 GB head per position. Cutting it about 8× would lift the one-draft short-context ceiling from about 56 to about 61 tok/s. No flag for this in the fork as documented.
+- **FlashInfer autotune.** `DISABLE_FLASHINFER_AUTOTUNE=1` matches the sibling recipes and shortens the first start; 0 is the prefill experiment and lengthens the first boot.
+- **Vision encoder.** Text-only users get its ~1.4 GB back as KV with `LANGUAGE_MODEL_ONLY=1`.
+- **Prefill chunk size.** `MAX_NUM_BATCHED_TOKENS` is unset, so the engine default stands. Set it when one 256K prefill stalls other users; smaller chunks shorten the stall and cost some prefill throughput.

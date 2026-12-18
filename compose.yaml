@@ -1,0 +1,72 @@
+name: nemochonk-nano-spark
+
+services:
+  vllm:
+    image: ${IMAGE:-nemochonk-nano-spark:preview}
+    build:
+      context: .
+      dockerfile: docker/Dockerfile
+      args:
+        BASE_IMAGE: ${BASE_IMAGE:-vllm/vllm-openai:latest}
+        FORK_REPOSITORY: ${FORK_REPOSITORY:-https://github.com/mistral/Mistral5-NemoChonk-Preview.git}
+        FORK_COMMIT: ${FORK_COMMIT:-16916ca8d880553d3fa46e40715654c1b6d2f2c3}
+        PRECOMPILED_WHEEL_COMMIT: ${PRECOMPILED_WHEEL_COMMIT:-5443de9e975463966b139b7d0432f074b3f0cfc2}
+        INSTALL_MODE: ${INSTALL_MODE:-precompiled}
+        TORCH_CUDA_ARCH_LIST: ${TORCH_CUDA_ARCH_LIST:-12.1}
+    restart: unless-stopped
+    init: true
+    gpus: all
+    ipc: host
+    network_mode: host
+    shm_size: 16g
+    stop_grace_period: 120s
+    ulimits:
+      memlock: -1
+      stack: 67108864
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      API_KEY: ${API_KEY:-}
+      MODEL: ${MODEL:-mistralai/NemoChonk-Nano-95B-A7B-Preview}
+      MODEL_REVISION: ${MODEL_REVISION:-734979ee6f2e51b194a223139ce58b00f7a6dde2}
+      BIND: ${BIND:-0.0.0.0}
+      PORT: ${PORT:-8888}
+      MAX_MODEL_LEN: ${MAX_MODEL_LEN:-262144}
+      MAX_NUM_SEQS: ${MAX_NUM_SEQS:-8}
+      MAX_NUM_BATCHED_TOKENS: ${MAX_NUM_BATCHED_TOKENS:-}
+      GPU_MEMORY_UTILIZATION: ${GPU_MEMORY_UTILIZATION:-0.75}
+      KV_CACHE_DTYPE: ${KV_CACHE_DTYPE:-fp8}
+      MTP_TOKENS: ${MTP_TOKENS:-1}
+      DISABLE_FLASHINFER_AUTOTUNE: ${DISABLE_FLASHINFER_AUTOTUNE:-1}
+      LANGUAGE_MODEL_ONLY: ${LANGUAGE_MODEL_ONLY:-0}
+      VLLM_ENGINE_READY_TIMEOUT_S: ${VLLM_ENGINE_READY_TIMEOUT_S:-1800}
+    volumes:
+      - ${HF_CACHE:-${HOME}/.cache/huggingface}:/root/.cache/huggingface
+      - ${VLLM_CACHE:-${HOME}/.cache/vllm}:/root/.cache/vllm
+      - ${FLASHINFER_CACHE:-${HOME}/.cache/flashinfer}:/root/.cache/flashinfer
+      - ${TRITON_CACHE:-${HOME}/.triton}:/root/.triton
+      - ${TORCH_CACHE:-${HOME}/.cache/torch}:/root/.cache/torch
+      - ./scripts/serve.sh:/opt/recipe/serve.sh:ro
+    entrypoint: [/bin/bash, /opt/recipe/serve.sh]
+    healthcheck:
+      test:
+        - CMD
+        - python3
+        - -c
+        - >-
+          import os, urllib.request;
+          host = os.environ['BIND'];
+          host = '127.0.0.1' if host == '0.0.0.0' else ('[::1]' if host == '::' else host);
+          host = '[' + host + ']' if ':' in host and not host.startswith('[') else host;
+          urllib.request.build_opener(urllib.request.ProxyHandler({})).open('http://' + host + ':' + os.environ['PORT'] + '/health', timeout=5)
+      interval: 30s
+      timeout: 10s
+      start_period: 60m
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: 20m
+        max-file: '3'

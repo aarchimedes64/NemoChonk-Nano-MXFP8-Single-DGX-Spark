@@ -1,1 +1,146 @@
-# NemoChonk-Nano-MXFP8-Single-DGX-Spark
+# NemoChonk-Nano-95B-A7B-Preview on one DGX Spark
+
+A single-command starter for [`mistralai/NemoChonk-Nano-95B-A7B-Preview`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), built on the [Mistral-maintained vLLM fork](https://github.com/mistral/Mistral5-NemoChonk-Preview) from the model card. It serves the official checkpoint (95.2 B total, 6.7 B active: MXFP4 packed routed experts, block FP8 elsewhere) on one GB10 and wraps that command in a persistent Docker Compose service.
+
+The launch flags are the Spark profile in [THEORY.md](THEORY.md): the Mistral native loader trio, FP8 KV cache, one MTP draft, and a memory budget that leaves host headroom on unified memory. That file is the bandwidth ceiling from the [inference-optimisation](https://github.com/sybil-solutions/inference-optimisation-skill) procedure, plus the config arithmetic the defaults follow. This repository did not load the weights or run the model, and the fork does not list GB10/SM121 in its tested matrix — read [THEORY.md](THEORY.md), "Unverified on GB10", before your first boot.
+
+The name says MXFP8 because that is the checkpoint's training precision; inference reads MXFP4 experts and FP8 everything-else. Details in [THEORY.md](THEORY.md).
+
+The model runs detached from SSH. Docker restarts the container after process exits and when Docker starts again, unless you deliberately stopped it. Model downloads and the compilation caches live on the host and survive container recreation.
+
+## Quick start
+
+Run on the **DGX Spark**, with Linux/aarch64, the NVIDIA driver, Docker Engine, the NVIDIA Container Toolkit configured for Docker, and **Docker Compose v2.30 or newer**. Check `nvidia-smi`, `docker info`, and `docker compose version` first. Use a user with permission to run Docker; run the recipe consistently as that user so the same home-directory caches are used.
+
+```bash
+git clone https://github.com/aarchimedes64/NemoChonk-Nano-MXFP8-Single-DGX-Spark.git
+cd NemoChonk-Nano-MXFP8-Single-DGX-Spark
+cp .env.sample .env
+chmod 600 .env
+# Optional: edit .env to set HF_TOKEN and/or API_KEY.
+./start.sh
+```
+
+If `.env` is missing, `start.sh` creates it with private permissions. The checkpoint is not gated, so no token is required; a `HF_TOKEN` only raises Hub download rate limits. The license is the [Mistral 5 Ecosystem Open-Weight License](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md) (modified MIT; MaaS businesses and organizations above $1 B revenue need a separate agreement from Mistral).
+
+`./start.sh` builds the image if absent (the card's pinned fork commit and pinned precompiled wheel path; `INSTALL_MODE=source` compiles locally instead), creates the service, and returns once the container starts. The container itself then downloads the pinned checkpoint into the persistent Hugging Face cache and compiles kernels on first start. **Wait for the start command to finish before disconnecting**; image building happens before detachment. Once it returns, model download and initialization continue after SSH disconnects. First launch can take a long time; later launches reuse the caches.
+
+The checkpoint is 63.3 GB (repo total 63,324,110,958 bytes at the pinned revision: four `consolidated-*.safetensors` shards, `params.json`, and the ~33.5 MB `tekken.json`) and the base image plus fork is on the order of tens of GB. Allow space for build and compile caches on top of that. Keep the HF cache on the Spark's NVMe. This recipe does not claim a measured free-disk minimum. Stop other large GPU workloads before starting.
+
+## Everyday commands
+
+```bash
+./logs.sh                 # Follow startup/server logs; Ctrl-C only exits the viewer
+./status.sh               # Starting, healthy, unhealthy, restarting, or exited
+./stop.sh                 # Graceful stop, up to 120 seconds; preserves caches
+./start.sh                # Start again; also applies changes made to .env
+./start.sh --pull         # Rebuild the image with fresh base layers and apply
+./start.sh --no-launch    # Validate config without Docker Engine/GPU access
+```
+
+The scripts work from another directory too when invoked by their full path. Re-running `start.sh` with unchanged configuration leaves the running service alone. After changing the image, port, token, or memory settings in `.env`, run `start.sh` again so Compose can recreate the service.
+
+For reboot recovery, Docker Engine must start at boot. On a typical systemd-based Spark installation:
+
+```bash
+sudo systemctl enable --now docker
+```
+
+`restart: unless-stopped` leaves a deliberately stopped service stopped across reboots. Use `./start.sh` to resume it. There is no second systemd service to install. See [Docker's restart-policy behavior](https://docs.docker.com/engine/containers/start-containers-automatically/).
+
+## API and readiness
+
+The default OpenAI-compatible endpoint is `http://SPARK_IP:8888/v1`. The served model id is `mistralai/NemoChonk-Nano-95B-A7B-Preview`. Check readiness locally on the Spark:
+
+```bash
+curl --fail http://127.0.0.1:8888/health
+curl --fail http://127.0.0.1:8888/v1/models
+curl --fail http://127.0.0.1:8888/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"mistralai/NemoChonk-Nano-95B-A7B-Preview","messages":[{"role":"user","content":"Hello!"}],"max_tokens":128,"temperature":1.0,"top_p":1.0,"min_p":0.005,"reasoning_effort":"low"}'
+```
+
+The card's sampling defaults are `temperature` 1.0, `top_p` 1.0, `min_p` 0.005. Reasoning effort is per request: `low`, `high` (the default balance), or `max`. Tool calls stream as OpenAI-compatible deltas via the `mistral` tool-call parser.
+
+If you set `API_KEY`, add `-H "Authorization: Bearer YOUR_API_KEY"` to the `/v1` requests. The health check does not require the key. Adjust the URL if you change `BIND` or `PORT`.
+
+The default `BIND=0.0.0.0` exposes the API on every IPv4 interface. Set an `API_KEY` for clients on your network, or set `BIND=127.0.0.1` and use an SSH tunnel:
+
+```bash
+ssh -N -L 8888:127.0.0.1:8888 YOUR_USER@SPARK_IP
+```
+
+Then use `http://127.0.0.1:8888/v1` on your computer. `.env` is ignored by Git; avoid sharing `docker compose config` or `docker inspect` output because it can contain your tokens. `start.sh --no-launch` validates without printing those values.
+
+## Configuration
+
+Edit `.env`; exported shell variables take precedence over `.env`. Supported settings:
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `IMAGE` | `nemochonk-nano-spark:preview` | Locally built image; a prebuilt aarch64 image of the same fork may be used |
+| `HF_TOKEN` | Empty | Hub download token, optional (checkpoint is not gated) |
+| `API_KEY` | Empty | Optional vLLM API authentication |
+| `BIND` / `PORT` | `0.0.0.0` / `8888` | Listening address and port |
+| `MODEL_REVISION` | `734979ee6f2e51b194a223139ce58b00f7a6dde2` | Checkpoint pin. `main` follows the Hub branch |
+| `MAX_MODEL_LEN` | `262144` | Served context. Native window is 1,048,576 |
+| `MAX_NUM_SEQS` | `8` | Maximum concurrent sequences. About three to four can be full 256K |
+| `MAX_NUM_BATCHED_TOKENS` | Unset | Optional prefill chunk. Unset keeps the engine default |
+| `GPU_MEMORY_UTILIZATION` | `0.75` | vLLM memory budget on unified memory |
+| `KV_CACHE_DTYPE` | `fp8` | K/V cache dtype; the checkpoint's config asks for FP8 |
+| `MTP_TOKENS` | `1` | MTP draft tokens. `0` turns speculation off. Card default is 3 |
+| `DISABLE_FLASHINFER_AUTOTUNE` | `1` | Skip FlashInfer autotune during startup |
+| `LANGUAGE_MODEL_ONLY` | `0` | `1` skips the vision encoder |
+| `VLLM_ENGINE_READY_TIMEOUT_S` | `1800` | First start can pass the 600 s default |
+| `BASE_IMAGE` | `vllm/vllm-openai:latest` | Base for `docker/Dockerfile` |
+| `FORK_COMMIT` | `16916ca8d880…` | Pinned fork commit (model card, 2026-12-17) |
+| `PRECOMPILED_WHEEL_COMMIT` | `5443de9e9754…` | Pinned upstream wheel commit for the card's precompiled path |
+| `INSTALL_MODE` | `precompiled` | `source` compiles kernels locally at `TORCH_CUDA_ARCH_LIST` |
+| `TORCH_CUDA_ARCH_LIST` | `12.1` | GB10 compute capability; used by `INSTALL_MODE=source` |
+
+Full arguments are in `scripts/serve.sh`; runtime settings and mounts are in `compose.yaml`. The ceiling behind the memory, MTP, and context choices is in [THEORY.md](THEORY.md).
+
+| Host path (default) | Container path | Override in `.env` |
+| --- | --- | --- |
+| `~/.cache/huggingface` | `/root/.cache/huggingface` | `HF_CACHE` |
+| `~/.cache/vllm` | `/root/.cache/vllm` | `VLLM_CACHE` |
+| `~/.cache/flashinfer` | `/root/.cache/flashinfer` | `FLASHINFER_CACHE` |
+| `~/.triton` | `/root/.triton` | `TRITON_CACHE` |
+| `~/.cache/torch` | `/root/.cache/torch` | `TORCH_CACHE` |
+
+Cache overrides must be absolute paths with sufficient space. Compose creates missing bind-mount directories. Keep the checkout at its current path while using it: the serving script is mounted read-only into the container.
+
+## Performance
+
+No speed number in this repository was measured here. [THEORY.md](THEORY.md) gives the bandwidth ceiling and flags every estimate in it.
+
+At a published 229 GB/s idle copy bandwidth on GB10, with one MTP draft (1.8 accepted tokens assumed), the single-stream ceiling is about 56 tok/s at 4K and about 19 tok/s at 256K. Three drafts — the card's datacenter default — fall below one draft in the arithmetic even with an optimistic acceptance, because each draft position re-reads the 0.805 GB untied LM head. Confirm anything you quote on your Spark before repeating it: median of at least six decode samples, tokens counted from the server's usage stats, and a note of the prompt and `reasoning_effort`.
+
+The decode flags that move this box are already set: one MTP draft, FP8 KV, and the compile caches kept on disk. Further speed is the list at the end of [THEORY.md](THEORY.md). The two with the most room are measuring real MTP acceptance before trusting any draft count, and a prefix-cache hit on the second 256K turn. FlashInfer autotune (`DISABLE_FLASHINFER_AUTOTUNE=0`) is the prefill experiment; it lengthens the first boot. `MAX_NUM_BATCHED_TOKENS` is how you shorten the stall when one long prefill blocks other users.
+
+## Troubleshooting
+
+- **Missing-kernel errors at boot:** GB10 is SM121 and the fork validates SM90/100/103. Set `INSTALL_MODE=source` (with `TORCH_CUDA_ARCH_LIST=12.1`, falling back to `12.0`) and rebuild; that path can emit SM121 kernels. To shrink the untested surface while triaging, boot with `MTP_TOKENS=0` and `LANGUAGE_MODEL_ONLY=1`, then re-enable one at a time.
+- **Precompiled wheel not found:** the card's pinned wheel (`PRECOMPILED_WHEEL_COMMIT`) may not exist for CUDA aarch64. Same fix: `INSTALL_MODE=source`, much longer build.
+- **Startup is slow:** follow `./logs.sh`. The health check permits a 60-minute initialization window, and `VLLM_ENGINE_READY_TIMEOUT_S` gives the engine 1800 s. A successful `/health` request marks the service healthy earlier. The first start JIT-compiles kernels; later starts reuse the mounted caches. Check disk space and Hugging Face access if downloading stalls.
+- **The machine freezes instead of exiting:** GB10 shares CPU and GPU memory, and a too-high `GPU_MEMORY_UTILIZATION` can lock the box rather than return an out-of-memory error. The default is 0.75; lower it if the host runs out of headroom. Power-cycle if it happens, then start again at the default.
+- **KV cache too small to serve one request:** the vision encoder is loaded and eating the pool, or the served window is too long for the budget. Try `LANGUAGE_MODEL_ONLY=1`, or lower `MAX_MODEL_LEN`.
+- **Unhealthy:** repeated health probes failed; Docker does not restart a container solely because it is unhealthy. Inspect the logs and fix the cause. To force a restart, run `./stop.sh` followed by `./start.sh`. `./stop.sh` waits up to 120 seconds so a prefill can drain.
+- **Restarting/exited:** inspect logs for access errors, unsupported image arguments, disk exhaustion, or memory pressure. After fixing configuration, run `./start.sh` again. Restart policies do not repair configuration failures.
+- **Port already in use:** stop the other server, or choose another `PORT`. Host networking uses the Spark's actual port directly.
+- **No GPU / permission denied:** configure NVIDIA Container Toolkit for Docker and Docker group access on the Spark. This recipe targets Linux/aarch64 DGX Spark. Like the sibling recipes, this Compose file reserves the GPUs through the toolkit, with host IPC, instead of `--privileged`.
+- **Remove the service:** run `docker compose down` from the checkout. Host caches remain; log history for the removed container does not. Logs rotate at three 20 MiB files per container.
+
+`vllm/vllm-openai:latest` and the preview fork both move. After a successful deployment, record the image digest with `docker image inspect nemochonk-nano-spark:preview --format '{{.Id}}'` and pin `IMAGE` to it for repeatable deployments. Rebuilds are explicit with `./start.sh --pull`.
+
+## Validation and sources
+
+```bash
+python3 -m unittest discover -s tests -v
+bash -n start.sh stop.sh logs.sh status.sh scripts/common.sh scripts/serve.sh
+docker compose --env-file .env.sample config --quiet
+```
+
+Tests check the Spark argument and environment profile, Compose configuration, build pins, and lifecycle commands using mock executables. They do not pull the image, download weights, or perform GPU inference. Actual readiness and a generation request must be verified on a DGX Spark.
+
+The service layout follows [Qwen3.8-Flash-Next-FP4-Single-DGX-Spark](https://github.com/aarchimedes64/Qwen3.8-Flash-Next-FP4-Single-DGX-Spark) and [Qwen4-35B-A3B-FP8-Single-DGX-Spark](https://github.com/aarchimedes64/Qwen4-35B-A3B-FP8-Single-DGX-Spark). The engine command starts from the model card and its [Mistral fork README](https://github.com/mistral/Mistral5-NemoChonk-Preview): the Mistral loader trio, the Mistral parsers, and built-in MTP. The draft count, memory budget, and served window are the GB10 choices in [THEORY.md](THEORY.md). Model and container licenses remain those of their publishers.

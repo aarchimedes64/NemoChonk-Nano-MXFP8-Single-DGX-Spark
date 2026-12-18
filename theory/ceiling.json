@@ -1,0 +1,26 @@
+{
+  "bandwidth_gbs": 229,
+  "peak_tflops": 0,
+  "mfu": 0.5,
+  "active_params_b": 6.7,
+  "dense_gb": 3.2,
+  "experts_gb": 56.3,
+  "top_k": 10,
+  "n_experts": 512,
+  "lm_head_gb": 0.805,
+  "attn_layers": 28,
+  "attn_heads": 16,
+  "head_dim": 256,
+  "kv_bytes_per_token": 28672,
+  "kv_per_verify_row": true,
+  "draft_layer_gb": 0.12,
+  "draft_head_gb": 0.805,
+  "spec": [
+    {"drafts": 0, "accept": 1.0},
+    {"drafts": 1, "accept": 1.8},
+    {"drafts": 3, "accept": 2.5}
+  ],
+  "contexts": [4096, 32768, 131072, 262144],
+  "concurrency": [1, 4],
+  "notes": "Input for sybil-solutions/inference-optimisation-skill scripts/ceiling.py. Bandwidth is a published GB10 idle copy figure, not a measurement from the machine that will serve this recipe. dense_gb, experts_gb, draft_layer_gb and the spec acceptance lengths are config-derived estimates (params.json arithmetic against the 63,324,110,958-byte repo total), not safetensors header sums, and no acceptance rate has been measured for this checkpoint. kv_bytes_per_token assumes 28 DSA full-attention layers at FP8 (512 B K+V + 512 B indexer per token per layer); confirm against the engine's KV report at boot. Prefill is omitted: no GEMM peak was measured. See THEORY.md."
+}

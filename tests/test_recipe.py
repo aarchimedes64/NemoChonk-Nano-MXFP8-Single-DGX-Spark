@@ -24,7 +24,8 @@ class RecipeTests(unittest.TestCase):
                     "MAX_NUM_BATCHED_TOKENS",
                     "GPU_MEMORY_UTILIZATION", "KV_CACHE_DTYPE", "MTP_TOKENS",
                     "DISABLE_FLASHINFER_AUTOTUNE",
-                    "LANGUAGE_MODEL_ONLY", "MODEL_REVISION", "MODEL",
+                    "LANGUAGE_MODEL_ONLY", "MXFP8_LINEAR_BACKEND",
+                    "MODEL_REVISION", "MODEL",
                     "VLLM_ENGINE_READY_TIMEOUT_S",
                     "BASE_IMAGE", "FORK_REPOSITORY", "FORK_COMMIT",
                     "PRECOMPILED_WHEEL_COMMIT", "INSTALL_MODE",
@@ -118,6 +119,7 @@ class RecipeTests(unittest.TestCase):
                  "--disable-flashinfer-autotune"}
         actual = self.parsed_serve_args(args)
         self.assertEqual(actual, dict(expected, **{flag: None for flag in flags}))
+        self.assertNotIn("--kernel-config.linear_backend_per_quant", actual)
 
     def test_serving_overrides_and_key_with_spaces(self):
         self.recorder("vllm")
@@ -126,6 +128,7 @@ class RecipeTests(unittest.TestCase):
                         MAX_NUM_BATCHED_TOKENS="8192",
                         MTP_TOKENS="0",
                         DISABLE_FLASHINFER_AUTOTUNE="0", LANGUAGE_MODEL_ONLY="1",
+                        MXFP8_LINEAR_BACKEND="b12x",
                         MODEL_REVISION="main", KV_CACHE_DTYPE="fp8")
         self.run_script("scripts/serve.sh")
         args = self.calls()[0]
@@ -141,6 +144,8 @@ class RecipeTests(unittest.TestCase):
         self.assertIsNone(parsed["--language-model-only"])
         self.assertNotIn("--speculative-config", parsed)
         self.assertNotIn("--disable-flashinfer-autotune", parsed)
+        self.assertEqual(parsed["--kernel-config.linear_backend_per_quant"],
+                         '{"mxfp8":"b12x"}')
         self.assertEqual(args[-2:], ["--api-key", "test key $literal"])
 
     def test_local_checkpoint_directory_skips_hub_resolve(self):
@@ -168,6 +173,7 @@ class RecipeTests(unittest.TestCase):
             "MTP_TOKENS": "1",
             "DISABLE_FLASHINFER_AUTOTUNE": "1",
             "LANGUAGE_MODEL_ONLY": "0",
+            "MXFP8_LINEAR_BACKEND": "auto",
             "VLLM_ENGINE_READY_TIMEOUT_S": "1800",
         }
         self.assertEqual({key: env[key] for key in expected}, expected)

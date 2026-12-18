@@ -91,6 +91,7 @@ Edit `.env`; exported shell variables take precedence over `.env`. Supported set
 | `MTP_TOKENS` | `1` | MTP draft tokens. `0` turns speculation off. Card default is 3 |
 | `DISABLE_FLASHINFER_AUTOTUNE` | `1` | Skip FlashInfer autotune during startup |
 | `LANGUAGE_MODEL_ONLY` | `0` | `1` skips the vision encoder |
+| `MXFP8_LINEAR_BACKEND` | `auto` | MXFP8 dense-linear kernel. `auto` keeps FlashInfer CUTLASS on this fork. `b12x` selects the SM12x b12x kernel |
 | `VLLM_ENGINE_READY_TIMEOUT_S` | `1800` | First start can pass the 600 s default |
 | `BASE_IMAGE` | `vllm/vllm-openai:latest` | Base for `docker/Dockerfile` |
 | `FORK_COMMIT` | `16916ca8d880…` | Pinned fork commit (model card, 2026-12-17) |

@@ -33,6 +33,13 @@ WORKDIR /opt
 RUN git clone --filter=blob:none "${FORK_REPOSITORY}" Mistral5-NemoChonk \
  && cd Mistral5-NemoChonk \
  && git checkout "${FORK_COMMIT}" \
+ && echo "Pre-installing the fork's declared build deps: --no-build-isolation" \
+      "means pip cannot fetch them itself, and setup.py imports setuptools_rust" \
+      "even in precompiled mode. Not requirements/build/cuda.txt verbatim:" \
+      "that file pins torch==2.14.0 and would fight the base image's torch." \
+ && pip install --no-cache-dir \
+      "setuptools>=77.0.3,<81.0.0" "setuptools-scm>=8" "setuptools-rust>=1.9.0" \
+      "cmake>=3.26.1" ninja "packaging>=24.2" wheel "jinja2>=3.1.6" \
  && if [ "${INSTALL_MODE}" = source ]; then \
       pip install -r requirements/build/cuda.txt; \
       export TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST}"; \

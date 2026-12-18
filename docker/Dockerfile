@@ -23,6 +23,12 @@ ARG INSTALL_MODE=precompiled
 # toolchain rejects 12.1, try 12.0.
 ARG TORCH_CUDA_ARCH_LIST=12.1
 
+# The vllm/vllm-openai base ships Python and the CUDA toolkit but no git,
+# which both the clone below and VLLM_USE_PRECOMPILED's wheel resolution need.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /opt
 RUN git clone --filter=blob:none "${FORK_REPOSITORY}" Mistral5-NemoChonk \
  && cd Mistral5-NemoChonk \

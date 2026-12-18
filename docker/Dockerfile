@@ -3,7 +3,8 @@
 # mistralai/NemoChonk-Nano-95B-A7B-Preview on one DGX Spark (GB10, SM121).
 #
 # The card pins fork commit 16916ca, which serves SM90 / SM100 / SM103 only.
-# This image applies the SM12x Hopper-path patch and compiles for 12.1.
+# This image applies the SM12x Hopper-path patch, the online MXFP8 A/B patch,
+# and compiles for 12.1.
 ARG BASE_IMAGE=vllm/vllm-openai:latest
 FROM ${BASE_IMAGE}
 
@@ -26,12 +27,14 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 COPY docker/sm12x-gb10.patch /tmp/sm12x-gb10.patch
+COPY docker/online-mxfp8.patch /tmp/online-mxfp8.patch
 
 WORKDIR /opt
 RUN git clone --filter=blob:none "${FORK_REPOSITORY}" Mistral5-NemoChonk \
  && cd Mistral5-NemoChonk \
  && git checkout "${FORK_COMMIT}" \
  && git apply --verbose -p0 /tmp/sm12x-gb10.patch \
+ && git apply --verbose -p0 /tmp/online-mxfp8.patch \
  && echo "Pre-installing the fork's declared build deps: --no-build-isolation" \
       "means pip cannot fetch them itself, and setup.py imports setuptools_rust" \
       "even in precompiled mode. Not requirements/build/cuda.txt verbatim:" \

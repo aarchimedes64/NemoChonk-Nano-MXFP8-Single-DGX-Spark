@@ -56,6 +56,7 @@ At four streams the same formula gives short-context bounds near 420 tok/s with 
 - **16-bit KV.** SPARSE_MQA accepts `bfloat16` or `fp8_ds_mla`, and rejects generic `fp8`. This recipe uses `--kv-cache-dtype bfloat16`.
 - **One MTP draft.** The card serves at 3 on datacenter cards where the draft LM head is nearly free. On a 229 GB/s bus it is not; the ceiling table orders 1 above 3 at every context. The Spark sweep kept 1: drafts-off fell to 17.63 tok/s, and 2 drafts landed at 23.04 tok/s. See [BENCHMARKS.md](BENCHMARKS.md).
 - **b12x MXFP8 linears.** This fork's `auto` order prefers FlashInfer CUTLASS on SM12x. On the same Spark panel, `MXFP8_LINEAR_BACKEND=b12x` raised c1 decode from 23.96 to 28.64 tok/s. Short prefill on a 2785-token prompt fell; the default follows decode.
+- **Variant B online MXFP8.** The checkpoint still stores GDP projections, latent MoE projections, and `lm_head` in BF16. Default `ONLINE_MXFP8=1` and `MXFP8_LM_HEAD=1` quantize those leftovers at load with the checkpoint's own 1×32 e8m0 scale rule, then run them on the same b12x MXFP8 path. Variant A keeps the BF16 `lm_head`. `ONLINE_MXFP8=0` and `MXFP8_LM_HEAD=0` restore the measured stock-weight boot. This recipe has not yet rerun the Spark panel on B.
 - **Utilization 0.75 and eight sequences.** The budget is 0.75 × 128 GB ≈ 96 GB; weights, vision encoder, and activation overhead take roughly the first 70 GB, leaving a KV pool on the order of 25–30 GB — about 580K–700K cache tokens at 16-bit, i.e. two full 256K streams. Eight concurrent requests fit when they are chat-length. vLLM compares `gpu_memory_utilization` against free host memory on unified memory; leave headroom rather than pushing toward the freeze zone.
 - **Served window 262,144, not 1M.** The native window is 1,048,576, and the card's command uses it; a single 1M stream would claim ~45 GB of KV by itself and the ceiling there is ~4 tok/s with one draft. This recipe serves 256K and does not claim the full window. A short request still reads KV only for its own tokens.
 - **Prefix caching, persisted compile caches, and a 1800 s engine-ready timeout.** The first start JIT-compiles SM121 kernels (FlashInfer, Triton, torch); the Hugging Face, vLLM, FlashInfer, Triton, and Torch caches are bind-mounted so that work survives container recreation.
@@ -68,18 +69,20 @@ This recipe builds for GB10:
 
 1. `INSTALL_MODE=source` and `TORCH_CUDA_ARCH_LIST=12.1`, so the image compiles for SM121 rather than installing the card's datacenter wheel.
 2. [`docker/sm12x-gb10.patch`](docker/sm12x-gb10.patch), the SM12x changes from [Mistral5-NemoChonk-Preview#7](https://github.com/mistral/Mistral5-NemoChonk-Preview/pull/7): route capability family 12 to the Hopper Humming MXFP4 path, select Humming for clamped ReLU² experts, and accept sparse-MQA on compute capability major 12.
+3. [`docker/online-mxfp8.patch`](docker/online-mxfp8.patch), the load-time MXFP8 path for leftover BF16 GDP/latent projections and `lm_head`. The switches are `ONLINE_MXFP8` and `MXFP8_LM_HEAD`.
 
 A DGX Spark boot of this recipe reported Humming experts, Triton sparse-MQA, and BF16 KV. `LANGUAGE_MODEL_ONLY=1` and `MTP_TOKENS=0` remain the fastest ways to shrink the untested surface while triaging a later boot failure.
 
 ## Measured on the Spark
 
-[BENCHMARKS.md](BENCHMARKS.md) records the 2026-12-18 panel: CUTLASS MTP=1 c1 median 23.96 tok/s, b12x MTP=1 c1 median 28.64 tok/s, MTP acceptance about 1.51–1.52, and a CUTLASS decode profile in which MXFP8 linears, BF16 GEMMs, and the LM head dominated Humming and sparse-MQA. Load, chat, reasoning, tools, vision, long-context retrieval, startup, and peak memory were not part of that panel.
+[BENCHMARKS.md](BENCHMARKS.md) records the 2026-12-18 panel: CUTLASS MTP=1 c1 median 23.96 tok/s, b12x MTP=1 c1 median 28.64 tok/s, MTP acceptance about 1.51–1.52, and a CUTLASS decode profile in which MXFP8 linears, BF16 GEMMs, and the LM head dominated Humming and sparse-MQA. That panel served the checkpoint's BF16 GDP/latent/`lm_head` leftovers. Variant B is now the default and is not in that table yet. Load, chat, reasoning, tools, vision, long-context retrieval, startup, and peak memory were not part of that panel.
 
 Levers still open, in the order the skill ranks them:
 
 - **Prefix-cache hits on a long document.** Caching is already on. The second turn over the same 256K prompt should skip the prefill. Confirm `cached_tokens` is greater than 0 before looking at kernels.
 - **Short-prefill recovery after b12x.** The 2785-token prefill fell from 2307 to 1880 tok/s on the b12x boot. Decode is the default trade.
-- **Draft LM-head pruning.** The draft step rereads the full 0.805 GB head per position. Cutting it about 8× would lift the one-draft short-context ceiling from about 56 to about 61 tok/s. No flag for this in the fork as documented. The CUTLASS profile measured about 9.0 ms in the BF16 LM-head GEMV and 6.9 ms in a second once-per-step vocab GEMM.
+- **Measure variant B on this Spark.** B is the default, and the 28.64 tok/s panel is the earlier b12x boot with BF16 GDP/latent/`lm_head`. Rerun the same 6×512 c1 panel after the image rebuild.
+- **Draft LM-head pruning.** The draft step rereads the full head per position. Variant B already stores that head as MXFP8. The CUTLASS profile measured about 9.0 ms in the BF16 LM-head GEMV and 6.9 ms in a second once-per-step vocab GEMM.
 - **FlashInfer autotune.** `DISABLE_FLASHINFER_AUTOTUNE=1` matches the sibling recipes and shortens the first start; 0 is the prefill experiment and lengthens the first boot.
 - **Vision encoder.** Text-only users get its ~1.4 GB back as KV with `LANGUAGE_MODEL_ONLY=1`.
 - **Prefill chunk size.** `MAX_NUM_BATCHED_TOKENS` is unset, so the engine default stands. Set it when one 256K prefill stalls other users; smaller chunks shorten the stall and cost some prefill throughput.

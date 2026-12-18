@@ -53,9 +53,14 @@ Torch profiler, CUDA graphs on, one short request: 22 prompt tokens, 115 complet
 
 The 94 MXFP8 calls match this model's 88 main + 6 MTP dense linears. That profile is why the next A/B was b12x rather than another Humming or sparse-MQA change.
 
+## Variant B, not yet measured here
+
+The recipe default is now variant B: `ONLINE_MXFP8=1`, `MXFP8_LM_HEAD=1`, b12x MXFP8 linears, MTP=1, BF16 KV. That boot quantizes leftover BF16 GDP projections, latent MoE projections, and `lm_head` at load. The table above is the earlier stock-weight panel. Rerun the same method after rebuilding the image before quoting a B tok/s from this repository.
+
 ## What these numbers are not
 
 - Not a multi-Spark or multi-day average
 - Not a 256K-context decode measurement
 - Not a measurement of published 229 GB/s copy bandwidth on this box
 - Not a claim that short prefill is faster on b12x
+- Not a measurement of variant A or variant B on this recipe

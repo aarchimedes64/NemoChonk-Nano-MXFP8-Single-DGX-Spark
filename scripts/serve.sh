@@ -95,6 +95,23 @@ mxfp8_linear_backend="${MXFP8_LINEAR_BACKEND:-b12x}"
 if [[ "$mxfp8_linear_backend" != auto ]]; then
   args+=(--kernel-config.linear_backend_per_quant "{\"mxfp8\":\"${mxfp8_linear_backend}\"}")
 fi
+# B is the default: quantize leftover BF16 GDP/latent projections and the
+# lm_head to MXFP8 at load. A keeps the BF16 lm_head. 0/0 restores stock BF16.
+online_mxfp8="${ONLINE_MXFP8:-1}"
+mxfp8_lm_head="${MXFP8_LM_HEAD:-1}"
+if [[ "$mxfp8_lm_head" != 0 && "$online_mxfp8" == 0 ]]; then
+  echo 'MXFP8_LM_HEAD=1 requires ONLINE_MXFP8=1. Enabling online MXFP8.'
+  online_mxfp8=1
+fi
+export VLLM_ML5_ONLINE_MXFP8="$online_mxfp8"
+export VLLM_ML5_MXFP8_LM_HEAD="$mxfp8_lm_head"
+if [[ "$online_mxfp8" != 0 && "$mxfp8_lm_head" != 0 ]]; then
+  echo 'Variant B: online MXFP8 GDP/latent projections and MXFP8 lm_head.'
+elif [[ "$online_mxfp8" != 0 ]]; then
+  echo 'Variant A: online MXFP8 GDP/latent projections, BF16 lm_head.'
+else
+  echo 'Stock BF16 GDP/latent projections and lm_head.'
+fi
 if [[ "${MTP_TOKENS:-1}" != 0 ]]; then
   args+=(--speculative-config "{\"method\":\"mtp\",\"num_speculative_tokens\":${MTP_TOKENS:-1}}")
 fi

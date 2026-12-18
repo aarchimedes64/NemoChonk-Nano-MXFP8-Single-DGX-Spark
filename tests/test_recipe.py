@@ -25,6 +25,7 @@ class RecipeTests(unittest.TestCase):
                     "GPU_MEMORY_UTILIZATION", "KV_CACHE_DTYPE", "MTP_TOKENS",
                     "DISABLE_FLASHINFER_AUTOTUNE",
                     "LANGUAGE_MODEL_ONLY", "MXFP8_LINEAR_BACKEND",
+                    "ONLINE_MXFP8", "MXFP8_LM_HEAD",
                     "MODEL_REVISION", "MODEL",
                     "VLLM_ENGINE_READY_TIMEOUT_S",
                     "BASE_IMAGE", "FORK_REPOSITORY", "FORK_COMMIT",
@@ -120,6 +121,8 @@ class RecipeTests(unittest.TestCase):
                  "--disable-flashinfer-autotune"}
         actual = self.parsed_serve_args(args)
         self.assertEqual(actual, dict(expected, **{flag: None for flag in flags}))
+        result = self.run_script("scripts/serve.sh")
+        self.assertIn("Variant B:", result.stdout)
 
     def test_serving_overrides_and_key_with_spaces(self):
         self.recorder("vllm")
@@ -129,8 +132,9 @@ class RecipeTests(unittest.TestCase):
                         MTP_TOKENS="0",
                         DISABLE_FLASHINFER_AUTOTUNE="0", LANGUAGE_MODEL_ONLY="1",
                         MXFP8_LINEAR_BACKEND="auto",
+                        ONLINE_MXFP8="0", MXFP8_LM_HEAD="0",
                         MODEL_REVISION="main", KV_CACHE_DTYPE="fp8")
-        self.run_script("scripts/serve.sh")
+        result = self.run_script("scripts/serve.sh")
         args = self.calls()[0]
         parsed = self.parsed_serve_args(args)
         self.assertEqual(args[1], str(snapshot))
@@ -146,6 +150,14 @@ class RecipeTests(unittest.TestCase):
         self.assertNotIn("--disable-flashinfer-autotune", parsed)
         self.assertNotIn("--kernel-config.linear_backend_per_quant", parsed)
         self.assertEqual(args[-2:], ["--api-key", "test key $literal"])
+        self.assertIn("Stock BF16", result.stdout)
+
+    def test_variant_a_keeps_bf16_lm_head(self):
+        self.recorder("vllm")
+        self.stub_snapshot_download()
+        self.env.update(ONLINE_MXFP8="1", MXFP8_LM_HEAD="0")
+        result = self.run_script("scripts/serve.sh")
+        self.assertIn("Variant A:", result.stdout)
 
     def test_local_checkpoint_directory_skips_hub_resolve(self):
         self.recorder("vllm")
@@ -173,6 +185,8 @@ class RecipeTests(unittest.TestCase):
             "DISABLE_FLASHINFER_AUTOTUNE": "1",
             "LANGUAGE_MODEL_ONLY": "0",
             "MXFP8_LINEAR_BACKEND": "b12x",
+            "ONLINE_MXFP8": "1",
+            "MXFP8_LM_HEAD": "1",
             "VLLM_ENGINE_READY_TIMEOUT_S": "1800",
         }
         self.assertEqual({key: env[key] for key in expected}, expected)
@@ -200,10 +214,15 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(args["TORCH_CUDA_ARCH_LIST"], "12.1")
         dockerfile = (ROOT / "docker" / "Dockerfile").read_text()
         patch = (ROOT / "docker" / "sm12x-gb10.patch").read_text()
+        online = (ROOT / "docker" / "online-mxfp8.patch").read_text()
         self.assertIn("git apply --verbose -p0 /tmp/sm12x-gb10.patch", dockerfile)
+        self.assertIn("git apply --verbose -p0 /tmp/online-mxfp8.patch", dockerfile)
         self.assertIn("ARG INSTALL_MODE=source", dockerfile)
         self.assertIn("is_device_capability_family(120)", patch)
         self.assertIn("capability.major in (9, 10, 12)", patch)
+        self.assertIn("VLLM_ML5_ONLINE_MXFP8", online)
+        self.assertIn("VLLM_ML5_MXFP8_LM_HEAD", online)
+        self.assertIn("logits_mxfp8", online)
 
     def test_compose_shell_overrides(self):
         self.env.update(PORT="9001", API_KEY="test-key", HF_CACHE="/tmp/custom-cache",

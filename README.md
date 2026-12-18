@@ -1,1 +1,1 @@
-# Mistral5-Nano-MXFP8-Single-DGX-Spark
+# NemoChonk-Nano-MXFP8-Single-DGX-Spark

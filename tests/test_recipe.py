@@ -45,6 +45,20 @@ class RecipeTests(unittest.TestCase):
         self.executable(name, "import json, os, sys\n"
                         "with open(os.environ['CAPTURE'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
 
+    def stub_snapshot_download(self):
+        snapshot = Path(self.tmp.name) / "resolved snapshot"
+        snapshot.mkdir()
+        self.env["SNAPSHOT"] = str(snapshot)
+        self.executable(
+            "python3",
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "sys.stdin.read()\n"
+            "Path(os.environ['SNAPSHOT']).mkdir(exist_ok=True)\n"
+            "print(os.environ['SNAPSHOT'])\n",
+        )
+        return snapshot
+
     def run_script(self, script, *args):
         return subprocess.run(["bash", str(self.repo / script), *args], env=self.env,
                               cwd=self.tmp.name, text=True, capture_output=True, check=True)
@@ -76,9 +90,10 @@ class RecipeTests(unittest.TestCase):
 
     def test_spark_command_parity(self):
         self.recorder("vllm")
+        snapshot = self.stub_snapshot_download()
         self.run_script("scripts/serve.sh")
         args = self.calls()[0]
-        self.assertEqual(args[:2], ["serve", "mistralai/NemoChonk-Nano-95B-A7B-Preview"])
+        self.assertEqual(args[:2], ["serve", str(snapshot)])
         expected = {
             "--host": "0.0.0.0", "--port": "8888", "--revision": REVISION,
             "--tokenizer-mode": "mistral", "--config-format": "mistral",
@@ -87,6 +102,7 @@ class RecipeTests(unittest.TestCase):
             "--max-num-seqs": "8", "--gpu-memory-utilization": "0.75",
             "--kv-cache-dtype": "fp8",
             "--reasoning-parser": "mistral", "--tool-call-parser": "mistral",
+            "--served-model-name": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
             "--speculative-config": '{"method":"mtp","num_speculative_tokens":1}',
         }
         flags = {"--enable-prefix-caching", "--enable-auto-tool-choice",
@@ -96,6 +112,7 @@ class RecipeTests(unittest.TestCase):
 
     def test_serving_overrides_and_key_with_spaces(self):
         self.recorder("vllm")
+        snapshot = self.stub_snapshot_download()
         self.env.update(API_KEY="test key $literal", PORT="9000", MAX_NUM_SEQS="2",
                         MAX_NUM_BATCHED_TOKENS="8192",
                         MTP_TOKENS="0",
@@ -104,14 +121,29 @@ class RecipeTests(unittest.TestCase):
         self.run_script("scripts/serve.sh")
         args = self.calls()[0]
         parsed = self.parsed_serve_args(args)
+        self.assertEqual(args[1], str(snapshot))
         self.assertEqual(parsed["--port"], "9000")
         self.assertEqual(parsed["--max-num-seqs"], "2")
         self.assertEqual(parsed["--max-num-batched-tokens"], "8192")
         self.assertEqual(parsed["--revision"], "main")
+        self.assertEqual(parsed["--served-model-name"],
+                         "mistralai/NemoChonk-Nano-95B-A7B-Preview")
         self.assertIsNone(parsed["--language-model-only"])
         self.assertNotIn("--speculative-config", parsed)
         self.assertNotIn("--disable-flashinfer-autotune", parsed)
         self.assertEqual(args[-2:], ["--api-key", "test key $literal"])
+
+    def test_local_checkpoint_directory_skips_hub_resolve(self):
+        self.recorder("vllm")
+        local = Path(self.tmp.name) / "local checkpoint"
+        local.mkdir()
+        self.env["MODEL"] = str(local)
+        self.executable("python3", "import sys\nsys.exit('hub resolve should not run')\n")
+        self.run_script("scripts/serve.sh")
+        args = self.calls()[0]
+        parsed = self.parsed_serve_args(args)
+        self.assertEqual(args[:2], ["serve", str(local)])
+        self.assertNotIn("--served-model-name", parsed)
 
     def test_compose_environment_and_persistence(self):
         service = self.config()["services"]["vllm"]

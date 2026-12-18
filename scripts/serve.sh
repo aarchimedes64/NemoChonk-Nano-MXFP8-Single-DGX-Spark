@@ -3,11 +3,44 @@ set -euo pipefail
 
 # DGX Spark profile for mistralai/NemoChonk-Nano-95B-A7B-Preview. See THEORY.md.
 # exec forwards shutdown to vLLM through Docker init.
+#
+# The pinned Mistral fork scans FP8 scale headers with a local-directory
+# listing. A Hugging Face repo id is not a directory, so resolve Hub ids to
+# the cached snapshot and keep the public served name as the repo id.
+model_id="${MODEL:-mistralai/NemoChonk-Nano-95B-A7B-Preview}"
+revision="${MODEL_REVISION:-734979ee6f2e51b194a223139ce58b00f7a6dde2}"
+checkpoint="$model_id"
+served_model_name=""
+
+if [[ ! -d "$checkpoint" ]]; then
+  echo "Resolving ${model_id} at revision ${revision} to a local checkpoint directory."
+  checkpoint="$(
+    MODEL_ID="$model_id" MODEL_REVISION="$revision" python3 - <<'PY'
+import os
+import sys
+
+from huggingface_hub import snapshot_download
+
+path = snapshot_download(
+    repo_id=os.environ["MODEL_ID"],
+    revision=os.environ["MODEL_REVISION"],
+    token=os.environ.get("HF_TOKEN") or None,
+)
+sys.stdout.write(path)
+PY
+  )"
+  if [[ ! -d "$checkpoint" ]]; then
+    echo "Checkpoint download did not produce a directory: ${checkpoint}" >&2
+    exit 1
+  fi
+  served_model_name="$model_id"
+fi
+
 args=(
-  serve "${MODEL:-mistralai/NemoChonk-Nano-95B-A7B-Preview}"
+  serve "$checkpoint"
   --host "${BIND:-0.0.0.0}"
   --port "${PORT:-8888}"
-  --revision "${MODEL_REVISION:-734979ee6f2e51b194a223139ce58b00f7a6dde2}"
+  --revision "$revision"
   --tokenizer-mode mistral
   --config-format mistral
   --load-format mistral
@@ -21,6 +54,9 @@ args=(
   --tool-call-parser mistral
   --enable-auto-tool-choice
 )
+if [[ -n "$served_model_name" ]]; then
+  args+=(--served-model-name "$served_model_name")
+fi
 if [[ -n "${MAX_NUM_BATCHED_TOKENS:-}" ]]; then
   args+=(--max-num-batched-tokens "${MAX_NUM_BATCHED_TOKENS}")
 fi

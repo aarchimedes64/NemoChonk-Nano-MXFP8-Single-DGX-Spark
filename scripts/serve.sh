@@ -89,9 +89,9 @@ fi
 if [[ "${LANGUAGE_MODEL_ONLY:-0}" != 0 ]]; then
   args+=(--language-model-only)
 fi
-# auto keeps the fork order, which prefers FlashInfer CUTLASS MXFP8 on SM12x.
-# b12x is the SM12x decode candidate measured in the hill-climb.
-mxfp8_linear_backend="${MXFP8_LINEAR_BACKEND:-auto}"
+# b12x is the measured GB10 decode pick. auto restores the fork order,
+# which prefers FlashInfer CUTLASS MXFP8 on SM12x.
+mxfp8_linear_backend="${MXFP8_LINEAR_BACKEND:-b12x}"
 if [[ "$mxfp8_linear_backend" != auto ]]; then
   args+=(--kernel-config.linear_backend_per_quant "{\"mxfp8\":\"${mxfp8_linear_backend}\"}")
 fi

@@ -2,7 +2,7 @@
 
 A single-command starter for [`mistralai/NemoChonk-Nano-95B-A7B-Preview`](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview), built on the [Mistral-maintained vLLM fork](https://github.com/mistral/Mistral5-NemoChonk-Preview) from the model card. It serves the official checkpoint (95.2 B total, 6.7 B active: MXFP4 packed routed experts, block FP8 elsewhere) on one GB10 and wraps that command in a persistent Docker Compose service.
 
-The launch flags are the Spark profile in [THEORY.md](THEORY.md): the Mistral native loader trio, a 16-bit KV cache, one MTP draft, and a memory budget that leaves host headroom on unified memory. That file is the bandwidth ceiling from the [inference-optimisation](https://github.com/sybil-solutions/inference-optimisation-skill) procedure, plus the config arithmetic the defaults follow. The image is built for GB10/SM121: it compiles the fork for `12.1` and applies the SM12x Hopper-path patch so MXFP4 experts use Humming instead of the SM100 CuTe kernels. This repository did not load the weights or run the model — read [THEORY.md](THEORY.md), "GB10 build", before your first boot.
+The launch flags are the Spark profile in [THEORY.md](THEORY.md): the Mistral native loader trio, a 16-bit KV cache, one MTP draft, b12x MXFP8 linears, and a memory budget that leaves host headroom on unified memory. That file is the bandwidth ceiling from the [inference-optimisation](https://github.com/sybil-solutions/inference-optimisation-skill) procedure, plus the config arithmetic the defaults follow. Measured decode, prefill, and the kernel profile are in [BENCHMARKS.md](BENCHMARKS.md). The image is built for GB10/SM121: it compiles the fork for `12.1` and applies the SM12x Hopper-path patch so MXFP4 experts use Humming instead of the SM100 CuTe kernels. Read [THEORY.md](THEORY.md), "GB10 build", before your first boot.
 
 The name says MXFP8 because that is the checkpoint's training precision; inference reads MXFP4 experts and FP8 everything-else. Details in [THEORY.md](THEORY.md).
 
@@ -21,7 +21,7 @@ chmod 600 .env
 ./start.sh
 ```
 
-If `.env` is missing, `start.sh` creates it with private permissions. The checkpoint is not gated, so no token is required; a `HF_TOKEN` only raises Hub download rate limits. The license is the [Mistral 5 Ecosystem Open-Weight License](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md) (modified MIT; MaaS businesses and organizations above $1 B revenue need a separate agreement from Mistral).
+If `.env` is missing, `start.sh` creates it with private permissions. The checkpoint is not gated, so no token is required; a `HF_TOKEN` only raises Hub download rate limits. The license is the [Mistral 5 Ecosystem Open-Weight License](https://huggingface.co/mistralai/NemoChonk-Nano-95B-A7B-Preview/blob/main/LICENSE.md) (modified MIT; MaaS businesses and organizations above $1 B revenue need a separate agreement from Mistral). An older `.env` that still says `MXFP8_LINEAR_BACKEND=auto` keeps FlashInfer CUTLASS; set `b12x` or delete that line to take the measured default.
 
 `./start.sh` builds the GB10 image if needed (the card's pinned fork commit, the SM12x patch, and a source compile for `TORCH_CUDA_ARCH_LIST=12.1`), creates the service, and returns once the container starts. Build output is plain text so a first image build stays readable over SSH. The first source build can take a long time. The container itself then downloads the pinned checkpoint into the persistent Hugging Face cache, serves that local snapshot directory, and compiles kernels on first start. Download progress is printed in `./logs.sh`. The OpenAI model id stays `mistralai/NemoChonk-Nano-95B-A7B-Preview`. **Wait for the start command to finish before disconnecting**; image building happens before detachment. Once it returns, model download and initialization continue after SSH disconnects. First launch can take a long time; later launches reuse the caches. If you already created `.env` from an older sample, set `INSTALL_MODE=source` before rebuilding. An older `KV_CACHE_DTYPE=fp8` is remapped to `bfloat16` at serve time.
 
@@ -91,7 +91,7 @@ Edit `.env`; exported shell variables take precedence over `.env`. Supported set
 | `MTP_TOKENS` | `1` | MTP draft tokens. `0` turns speculation off. Card default is 3 |
 | `DISABLE_FLASHINFER_AUTOTUNE` | `1` | Skip FlashInfer autotune during startup |
 | `LANGUAGE_MODEL_ONLY` | `0` | `1` skips the vision encoder |
-| `MXFP8_LINEAR_BACKEND` | `auto` | MXFP8 dense-linear kernel. `auto` keeps FlashInfer CUTLASS on this fork. `b12x` selects the SM12x b12x kernel |
+| `MXFP8_LINEAR_BACKEND` | `b12x` | MXFP8 dense-linear kernel. `b12x` is the measured GB10 decode pick. `auto` restores FlashInfer CUTLASS |
 | `VLLM_ENGINE_READY_TIMEOUT_S` | `1800` | First start can pass the 600 s default |
 | `BASE_IMAGE` | `vllm/vllm-openai:latest` | Base for `docker/Dockerfile` |
 | `FORK_COMMIT` | `16916ca8d880…` | Pinned fork commit (model card, 2026-12-17) |
@@ -113,11 +113,18 @@ Cache overrides must be absolute paths with sufficient space. Compose creates mi
 
 ## Performance
 
-No speed number in this repository was measured here. [THEORY.md](THEORY.md) gives the bandwidth ceiling and flags every estimate in it.
+Measured on one DGX Spark with this recipe, `reasoning_effort=low`, and tokens counted from server usage. Full samples, the MTP sweep, and the CUTLASS kernel profile are in [BENCHMARKS.md](BENCHMARKS.md). [THEORY.md](THEORY.md) is the bandwidth ceiling, not a substitute for those measurements.
 
-At a published 229 GB/s idle copy bandwidth on GB10, with one MTP draft (1.8 accepted tokens assumed), the single-stream ceiling is about 55 tok/s at 4K and about 14 tok/s at 256K. Three drafts — the card's datacenter default — fall below one draft in the arithmetic even with an optimistic acceptance, because each draft position re-reads the 0.805 GB untied LM head. Confirm anything you quote on your Spark before repeating it: median of at least six decode samples, tokens counted from the server's usage stats, and a note of the prompt and `reasoning_effort`.
+| Config | c1 decode median | c4 aggregate |
+| --- | ---: | ---: |
+| FlashInfer CUTLASS MXFP8, MTP=1 | 23.96 tok/s | 69.51 tok/s |
+| b12x MXFP8, MTP=1 | **28.64 tok/s** | **78.09 tok/s** |
 
-The decode flags that move this box are already set: one MTP draft, a 16-bit KV cache, and the compile caches kept on disk. Further speed is the list at the end of [THEORY.md](THEORY.md). The two with the most room are measuring real MTP acceptance before trusting any draft count, and a prefix-cache hit on the second 256K turn. FlashInfer autotune (`DISABLE_FLASHINFER_AUTOTUNE=0`) is the prefill experiment; it lengthens the first boot. `MAX_NUM_BATCHED_TOKENS` is how you shorten the stall when one long prefill blocks other users.
+b12x is the default because that panel gained 19.5% single-stream decode at the same ~52% MTP acceptance. The same boot lost 18.5% on a 2785-token prefill and gained 3.0% on a 21521-token prefill. `MTP_TOKENS=0` fell to 17.63 tok/s; `MTP_TOKENS=2` landed at 23.04 tok/s and was rejected.
+
+At a published 229 GB/s idle copy bandwidth on GB10, with one MTP draft and the measured 1.51 accepted length, the short-context ceiling is about 47 tok/s. Confirm anything you quote on your Spark before repeating it: median of at least six decode samples, tokens counted from the server's usage stats, and a note of the prompt and `reasoning_effort`.
+
+The decode flags that move this box are already set: one MTP draft, a 16-bit KV cache, b12x MXFP8 linears, and the compile caches kept on disk. Further speed is the list at the end of [THEORY.md](THEORY.md). FlashInfer autotune (`DISABLE_FLASHINFER_AUTOTUNE=0`) is the prefill experiment; it lengthens the first boot. `MAX_NUM_BATCHED_TOKENS` is how you shorten the stall when one long prefill blocks other users.
 
 ## Troubleshooting
 

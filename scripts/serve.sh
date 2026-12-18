@@ -51,6 +51,14 @@ PY
   served_model_name="$model_id"
 fi
 
+# SPARSE_MQA accepts auto, bfloat16, or fp8_ds_mla. Generic fp8 is the
+# older recipe default and fails at attention init.
+kv_cache_dtype="${KV_CACHE_DTYPE:-bfloat16}"
+if [[ "$kv_cache_dtype" == fp8 ]]; then
+  echo 'KV_CACHE_DTYPE=fp8 is not a SPARSE_MQA cache. Using bfloat16.'
+  kv_cache_dtype=bfloat16
+fi
+
 args=(
   serve "$checkpoint"
   --host "${BIND:-0.0.0.0}"
@@ -64,7 +72,7 @@ args=(
   --max-model-len "${MAX_MODEL_LEN:-262144}"
   --max-num-seqs "${MAX_NUM_SEQS:-8}"
   --gpu-memory-utilization "${GPU_MEMORY_UTILIZATION:-0.75}"
-  --kv-cache-dtype "${KV_CACHE_DTYPE:-fp8}"
+  --kv-cache-dtype "$kv_cache_dtype"
   --reasoning-parser mistral
   --tool-call-parser mistral
   --enable-auto-tool-choice

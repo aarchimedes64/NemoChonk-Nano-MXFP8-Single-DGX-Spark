@@ -14,7 +14,7 @@ The repository is named MXFP8 because that is the checkpoint's **training** prec
 
 - routed experts: MXFP4 (`moe.experts_fake_quant: "mxfp4"`, `converted.PackMxfp4RoutedExperts: true`),
 - everything else quantized: block FP8 e4m3 with UE8M0 scales (`qformat_weight: "fp8_e4m3"`, `quantize_attn_projections: true`),
-- KV and the DSA indexer: FP8 (`dsa.fp8_kv_cache`, `dsa.fp8_indexer`).
+- the checkpoint asks for FP8 KV and an FP8 DSA indexer (`dsa.fp8_kv_cache`, `dsa.fp8_indexer`). This recipe serves a 16-bit KV cache because SPARSE_MQA rejects generic `fp8`.
 
 ## What one token reads
 
@@ -34,7 +34,7 @@ Always-read dense bytes, including the LM head, are about 4.0 GB. Active routed 
 
 The draft module is one MoE layer; its active cost at 10 of 512 experts is estimated at 0.12 GB, and it re-reads the same 0.805 GB LM head per draft position (shared with the target — confirm on boot logs). `theory/ceiling.json` uses those numbers. **The acceptance lengths (1.8 at one draft, 2.5 at three) are assumptions, not measurements.** The checkpoint trains MTP from scratch at depth 3, so acceptance should be good, but nobody has published a GB10 sweep for this checkpoint.
 
-KV bytes: the DSA full-attention layers are MQA (1 KV head, head_dim 256), so K+V at FP8 is 512 bytes per token per layer, and the FP8 DSA indexer (4 heads × 128) adds another 512 — 1,024 bytes per token per attention layer. `hybrid_layer_pattern` in `params.json` parses to 28 `E` entries against a 72-layer config, so the 28-layer count is another estimate: confirm it against the engine's KV-size line at boot before quoting anything downstream. At 28 layers: 28,672 bytes per token — 7.52 GB for a 262,144-token stream, 30.06 GB for a full 1M stream. Block padding, GDP recurrent-state slots, and MTP state make the engine's pool larger than the payload.
+KV bytes: the DSA full-attention layers are MQA (1 KV head, head_dim 256), so K+V at 16-bit is 1,024 bytes per token per layer. The FP8 DSA indexer (4 heads × 128) is estimated at another 512 — 1,536 bytes per token per attention layer. `hybrid_layer_pattern` in `params.json` parses to 28 `E` entries against a 72-layer config, so the 28-layer count is another estimate: confirm it against the engine's KV-size line at boot before quoting anything downstream. At 28 layers: 43,008 bytes per token — 11.27 GB for a 262,144-token stream, 45.10 GB for a full 1M stream. Block padding, GDP recurrent-state slots, and MTP state make the engine's pool larger than the payload.
 
 ## Decode ceiling at 229 GB/s
 
@@ -42,9 +42,9 @@ Single stream, aggregate tokens/s. Each column is the context length the KV read
 
 | Drafts | Accepted length (assumed) | 4K | 32K | 128K | 256K |
 | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 1.00 | 44 | 38 | 26 | 18 |
-| 1 | 1.8 | 56 | 46 | 28 | 19 |
-| 3 | 2.5 | 50 | 39 | 22 | 14 |
+| 0 | 1.00 | 43 | 35 | 21 | 14 |
+| 1 | 1.8 | 55 | 41 | 22 | 14 |
+| 3 | 2.5 | 48 | 34 | 17 | 10 |
 
 One draft is the highest short-context ceiling, and three drafts fall below it even with the optimistic 2.5 acceptance — the same ordering as the published GB10 sweep on the sibling Qwen4 recipe. That is the arithmetic behind `MTP_TOKENS=1`, against the card's datacenter default of 3. If measured acceptance at three drafts is far better than 2.5, the ordering can flip; that is exactly the A/B the skill's loop is for.
 
@@ -53,10 +53,10 @@ At four streams the same formula gives short-context bounds near 420 tok/s with 
 ## What that fixes in the launch command
 
 - **The Mistral native loader trio.** The checkpoint ships `consolidated-*.safetensors` + `params.json` + `tekken.json`, not the HF-transformers layout. `--tokenizer-mode mistral --config-format mistral --load-format mistral` (with `mistral-common >= 2.0.0rc1`) is what makes the card's serve command work. Quantization is auto-detected from the checkpoint; no `--quantization` flag, per the card. The pinned fork's FP8-scale header scan lists a local directory, so this recipe resolves the Hub id to the cached snapshot and keeps `--served-model-name` as the Hub id.
-- **FP8 KV.** The checkpoint's own config asks for it (`dsa.fp8_kv_cache`, `dsa.fp8_indexer`). `--kv-cache-dtype fp8`.
+- **16-bit KV.** SPARSE_MQA accepts `bfloat16` or `fp8_ds_mla`, and rejects generic `fp8`. This recipe uses `--kv-cache-dtype bfloat16`.
 - **One MTP draft.** The card serves at 3 on datacenter cards where the draft LM head is nearly free. On a 229 GB/s bus it is not; the ceiling table orders 1 above 3 at every context. `MTP_TOKENS` is one environment variable for the sweep.
-- **Utilization 0.75 and eight sequences.** The budget is 0.75 × 128 GB ≈ 96 GB; weights, vision encoder, and activation overhead take roughly the first 70 GB, leaving a KV pool on the order of 25–30 GB — about 900K–1M cache tokens, i.e. three to four full 256K streams. Eight concurrent requests fit when they are chat-length. vLLM compares `gpu_memory_utilization` against free host memory on unified memory; leave headroom rather than pushing toward the freeze zone.
-- **Served window 262,144, not 1M.** The native window is 1,048,576, and the card's command uses it; a single 1M stream would claim ~30 GB of KV by itself and the ceiling there is ~9 tok/s even with one draft. This recipe serves 256K and does not claim the full window. A short request still reads KV only for its own tokens.
+- **Utilization 0.75 and eight sequences.** The budget is 0.75 × 128 GB ≈ 96 GB; weights, vision encoder, and activation overhead take roughly the first 70 GB, leaving a KV pool on the order of 25–30 GB — about 580K–700K cache tokens at 16-bit, i.e. two full 256K streams. Eight concurrent requests fit when they are chat-length. vLLM compares `gpu_memory_utilization` against free host memory on unified memory; leave headroom rather than pushing toward the freeze zone.
+- **Served window 262,144, not 1M.** The native window is 1,048,576, and the card's command uses it; a single 1M stream would claim ~45 GB of KV by itself and the ceiling there is ~4 tok/s with one draft. This recipe serves 256K and does not claim the full window. A short request still reads KV only for its own tokens.
 - **Prefix caching, persisted compile caches, and a 1800 s engine-ready timeout.** The first start JIT-compiles SM121 kernels (FlashInfer, Triton, torch); the Hugging Face, vLLM, FlashInfer, Triton, and Torch caches are bind-mounted so that work survives container recreation.
 
 ## GB10 build

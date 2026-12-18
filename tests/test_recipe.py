@@ -109,7 +109,7 @@ class RecipeTests(unittest.TestCase):
             "--load-format": "mistral",
             "--tensor-parallel-size": "1", "--max-model-len": "262144",
             "--max-num-seqs": "8", "--gpu-memory-utilization": "0.75",
-            "--kv-cache-dtype": "fp8",
+            "--kv-cache-dtype": "bfloat16",
             "--reasoning-parser": "mistral", "--tool-call-parser": "mistral",
             "--served-model-name": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
             "--speculative-config": '{"method":"mtp","num_speculative_tokens":1}',
@@ -135,6 +135,7 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(parsed["--max-num-seqs"], "2")
         self.assertEqual(parsed["--max-num-batched-tokens"], "8192")
         self.assertEqual(parsed["--revision"], "main")
+        self.assertEqual(parsed["--kv-cache-dtype"], "bfloat16")
         self.assertEqual(parsed["--served-model-name"],
                          "mistralai/NemoChonk-Nano-95B-A7B-Preview")
         self.assertIsNone(parsed["--language-model-only"])
@@ -163,7 +164,7 @@ class RecipeTests(unittest.TestCase):
             "MAX_MODEL_LEN": "262144",
             "MAX_NUM_SEQS": "8",
             "GPU_MEMORY_UTILIZATION": "0.75",
-            "KV_CACHE_DTYPE": "fp8",
+            "KV_CACHE_DTYPE": "bfloat16",
             "MTP_TOKENS": "1",
             "DISABLE_FLASHINFER_AUTOTUNE": "1",
             "LANGUAGE_MODEL_ONLY": "0",

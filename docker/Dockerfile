@@ -1,10 +1,9 @@
 # syntax=docker/dockerfile:1
 # Builds the Mistral-maintained vLLM fork that serves
-# mistralai/NemoChonk-Nano-95B-A7B-Preview (tokenizer/config/load format
-# "mistral", parsers "mistral", built-in 3-token MTP).
+# mistralai/NemoChonk-Nano-95B-A7B-Preview on one DGX Spark (GB10, SM121).
 #
-# The fork validates SM90 / SM100 / SM103 only. GB10 is SM121; this build is
-# untested there. See THEORY.md, "Unverified on GB10".
+# The card pins fork commit 16916ca, which serves SM90 / SM100 / SM103 only.
+# This image applies the SM12x Hopper-path patch and compiles for 12.1.
 ARG BASE_IMAGE=vllm/vllm-openai:latest
 FROM ${BASE_IMAGE}
 
@@ -14,25 +13,25 @@ ARG FORK_REPOSITORY=https://github.com/mistral/Mistral5-NemoChonk-Preview.git
 ARG FORK_COMMIT=16916ca8d880553d3fa46e40715654c1b6d2f2c3
 # Upstream vLLM base commit pinned by the model card for the precompiled path.
 ARG PRECOMPILED_WHEEL_COMMIT=5443de9e975463966b139b7d0432f074b3f0cfc2
-# precompiled: install the pinned vLLM wheel and run the fork checkout against
-#   it. Fast, but assumes a CUDA aarch64 wheel exists for that commit.
-# source: build kernels locally with TORCH_CUDA_ARCH_LIST. Slow first build;
-#   this is the path that can emit SM121 kernels.
-ARG INSTALL_MODE=precompiled
-# GB10 is compute capability 12.1. Only used by INSTALL_MODE=source. If the
-# toolchain rejects 12.1, try 12.0.
+# source: compile kernels for GB10. This is the Spark default.
+# precompiled: install the pinned vLLM wheel. Faster, but not a GB10 build.
+ARG INSTALL_MODE=source
+# GB10 is compute capability 12.1. If the toolchain rejects 12.1, try 12.0.
 ARG TORCH_CUDA_ARCH_LIST=12.1
 
 # The vllm/vllm-openai base ships Python and the CUDA toolkit but no git,
 # which both the clone below and VLLM_USE_PRECOMPILED's wheel resolution need.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates \
+ && apt-get install -y --no-install-recommends git ca-certificates patch \
  && rm -rf /var/lib/apt/lists/*
+
+COPY docker/sm12x-gb10.patch /tmp/sm12x-gb10.patch
 
 WORKDIR /opt
 RUN git clone --filter=blob:none "${FORK_REPOSITORY}" Mistral5-NemoChonk \
  && cd Mistral5-NemoChonk \
  && git checkout "${FORK_COMMIT}" \
+ && git apply --verbose -p0 /tmp/sm12x-gb10.patch \
  && echo "Pre-installing the fork's declared build deps: --no-build-isolation" \
       "means pip cannot fetch them itself, and setup.py imports setuptools_rust" \
       "even in precompiled mode. Not requirements/build/cuda.txt verbatim:" \

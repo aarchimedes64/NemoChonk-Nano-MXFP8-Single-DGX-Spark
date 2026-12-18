@@ -24,10 +24,17 @@ fi
 }
 docker info >/dev/null
 
+if [[ "$(env_value INSTALL_MODE source)" == precompiled ]]; then
+  echo 'INSTALL_MODE=precompiled is not a GB10 build. Set INSTALL_MODE=source in .env for this Spark recipe.' >&2
+fi
+
 image="$(env_value IMAGE nemochonk-nano-spark:preview)"
 if [[ "$mode" == pull ]]; then
-  echo 'Rebuilding the local image and pulling fresh base layers. This can take a long time.'
+  echo 'Rebuilding the GB10 image and pulling fresh base layers. This can take a long time.'
   compose build --pull vllm
+elif [[ "$image" == nemochonk-nano-spark:preview ]]; then
+  echo 'Building the GB10 image if needed. The first source build can take a long time.'
+  compose build vllm
 elif ! docker image inspect "$image" >/dev/null 2>&1; then
   echo 'Building the local image. The first build can take a long time.'
   compose build vllm

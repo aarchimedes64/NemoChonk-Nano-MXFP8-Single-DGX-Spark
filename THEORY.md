@@ -59,15 +59,16 @@ At four streams the same formula gives short-context bounds near 420 tok/s with 
 - **Served window 262,144, not 1M.** The native window is 1,048,576, and the card's command uses it; a single 1M stream would claim ~30 GB of KV by itself and the ceiling there is ~9 tok/s even with one draft. This recipe serves 256K and does not claim the full window. A short request still reads KV only for its own tokens.
 - **Prefix caching, persisted compile caches, and a 1800 s engine-ready timeout.** The first start JIT-compiles SM121 kernels (FlashInfer, Triton, torch); the Hugging Face, vLLM, FlashInfer, Triton, and Torch caches are bind-mounted so that work survives container recreation.
 
-## Unverified on GB10
+## GB10 build
 
-The [Mistral fork](https://github.com/mistral/Mistral5-NemoChonk-Preview) validates SM90 / SM100 / SM103. GB10 is SM121 and appears nowhere in the fork's tested matrix; the fork itself calls its serve path "a reference implementation". Concretely unverified from this checkout:
+The [Mistral fork](https://github.com/mistral/Mistral5-NemoChonk-Preview) validates SM90 / SM100 / SM103. GB10 is SM121. The card's pinned commit sends every non-SM90 GPU to FlashInfer CuTe MXFP4 kernels, which support only SM100/SM103, and that is the `ML5 MXFP4 CuTe experts: kernel does not support current device cuda` boot failure.
 
-1. that the card's precompiled wheel (commit `5443de9e…`) exists for CUDA aarch64 at all — if it does not, build with `INSTALL_MODE=source` and `TORCH_CUDA_ARCH_LIST=12.1`;
-2. that the MXFP4 grouped-GEMM MoE path, the DSA indexer, and the GDP/mamba2 linear-attention kernels have SM121 builds or JIT fallbacks;
-3. that MTP at depth 3 runs on SM121, or only the target model does.
+This recipe builds for GB10:
 
-The failure modes to expect are missing-kernel errors at boot rather than wrong results. `LANGUAGE_MODEL_ONLY=1` and `MTP_TOKENS=0` are the two fastest ways to shrink the untested surface while triaging a boot failure.
+1. `INSTALL_MODE=source` and `TORCH_CUDA_ARCH_LIST=12.1`, so the image compiles for SM121 rather than installing the card's datacenter wheel.
+2. [`docker/sm12x-gb10.patch`](docker/sm12x-gb10.patch), the SM12x changes from [Mistral5-NemoChonk-Preview#7](https://github.com/mistral/Mistral5-NemoChonk-Preview/pull/7): route capability family 12 to the Hopper Humming MXFP4 path, select Humming for clamped ReLU² experts, and accept sparse-MQA on compute capability major 12.
+
+A DGX Spark run of that patch reported Humming experts, Triton sparse-MQA, and a successful Nano boot. This checkout has not repeated that run. `LANGUAGE_MODEL_ONLY=1` and `MTP_TOKENS=0` remain the fastest ways to shrink the untested surface while triaging a later boot failure.
 
 ## Not measured here
 

@@ -190,8 +190,14 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(args["FORK_COMMIT"], "16916ca8d880553d3fa46e40715654c1b6d2f2c3")
         self.assertEqual(args["PRECOMPILED_WHEEL_COMMIT"],
                          "5443de9e975463966b139b7d0432f074b3f0cfc2")
-        self.assertEqual(args["INSTALL_MODE"], "precompiled")
+        self.assertEqual(args["INSTALL_MODE"], "source")
         self.assertEqual(args["TORCH_CUDA_ARCH_LIST"], "12.1")
+        dockerfile = (ROOT / "docker" / "Dockerfile").read_text()
+        patch = (ROOT / "docker" / "sm12x-gb10.patch").read_text()
+        self.assertIn("git apply --verbose -p0 /tmp/sm12x-gb10.patch", dockerfile)
+        self.assertIn("ARG INSTALL_MODE=source", dockerfile)
+        self.assertIn("is_device_capability_family(120)", patch)
+        self.assertIn("capability.major in (9, 10, 12)", patch)
 
     def test_compose_shell_overrides(self):
         self.env.update(PORT="9001", API_KEY="test-key", HF_CACHE="/tmp/custom-cache",

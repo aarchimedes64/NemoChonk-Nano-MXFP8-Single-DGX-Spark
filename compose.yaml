@@ -42,6 +42,7 @@ services:
       DISABLE_FLASHINFER_AUTOTUNE: ${DISABLE_FLASHINFER_AUTOTUNE:-1}
       LANGUAGE_MODEL_ONLY: ${LANGUAGE_MODEL_ONLY:-0}
       VLLM_ENGINE_READY_TIMEOUT_S: ${VLLM_ENGINE_READY_TIMEOUT_S:-1800}
+      PYTHONUNBUFFERED: "1"
     volumes:
       - ${HF_CACHE:-${HOME}/.cache/huggingface}:/root/.cache/huggingface
       - ${VLLM_CACHE:-${HOME}/.cache/vllm}:/root/.cache/vllm

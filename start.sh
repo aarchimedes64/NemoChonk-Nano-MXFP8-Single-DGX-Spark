@@ -10,10 +10,7 @@ case "${1:-}" in
 esac
 [[ $# -le 1 ]] || { echo 'Too many arguments.' >&2; exit 2; }
 
-if [[ ! -f "$RECIPE_DIR/.env" ]]; then
-  (umask 077; cp "$RECIPE_DIR/.env.sample" "$RECIPE_DIR/.env")
-  echo 'Created .env from .env.sample; edit it to set HF_TOKEN or API_KEY if needed.'
-fi
+ensure_env
 compose config --quiet
 if [[ "$mode" == validate ]]; then
   echo 'Compose configuration is valid. No image built or started. Secrets are hidden.'
@@ -26,11 +23,20 @@ fi
   exit 1
 }
 docker info >/dev/null
+
+image="$(env_value IMAGE nemochonk-nano-spark:preview)"
 if [[ "$mode" == pull ]]; then
-  # Rebuild the local image, pulling the fresh base layers. For an external
-  # IMAGE override, docker pull it directly instead.
+  echo 'Rebuilding the local image and pulling fresh base layers. This can take a long time.'
   compose build --pull vllm
+elif ! docker image inspect "$image" >/dev/null 2>&1; then
+  echo 'Building the local image. The first build can take a long time.'
+  compose build vllm
 fi
+
+echo 'Starting vLLM in the background.'
 compose up --detach vllm
+port="$(env_value PORT 8888)"
 echo 'vLLM is starting in the background. You can disconnect SSH now.'
-echo 'First run builds the image, then downloads the model and compiles kernels; check ./logs.sh and ./status.sh.'
+echo 'First run downloads the model and compiles kernels; later starts reuse the caches.'
+echo "Follow startup with ./logs.sh and readiness with ./status.sh."
+echo "Health check: curl --fail http://127.0.0.1:${port}/health"

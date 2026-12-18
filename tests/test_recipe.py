@@ -42,8 +42,17 @@ class RecipeTests(unittest.TestCase):
         path.chmod(0o755)
 
     def recorder(self, name):
-        self.executable(name, "import json, os, sys\n"
-                        "with open(os.environ['CAPTURE'], 'a') as f: f.write(json.dumps(sys.argv[1:]) + '\\n')\n")
+        self.executable(
+            name,
+            "import json, os, sys\n"
+            "args = sys.argv[1:]\n"
+            "with open(os.environ['CAPTURE'], 'a') as f:\n"
+            "    f.write(json.dumps(args) + '\\n')\n"
+            "if 'ps' in args and '--quiet' in args:\n"
+            "    print('fakecontainer')\n"
+            "if args[:2] == ['image', 'inspect']:\n"
+            "    sys.exit(1)\n",
+        )
 
     def stub_snapshot_download(self):
         snapshot = Path(self.tmp.name) / "resolved snapshot"
@@ -55,7 +64,7 @@ class RecipeTests(unittest.TestCase):
             "from pathlib import Path\n"
             "sys.stdin.read()\n"
             "Path(os.environ['SNAPSHOT']).mkdir(exist_ok=True)\n"
-            "print(os.environ['SNAPSHOT'])\n",
+            "Path(os.environ['SNAPSHOT_PATH_FILE']).write_text(os.environ['SNAPSHOT'])\n",
         )
         return snapshot
 
@@ -201,14 +210,16 @@ class RecipeTests(unittest.TestCase):
         result = self.run_script("start.sh", "--no-launch")
         self.assertNotIn("hf_test_secret", result.stdout + result.stderr)
         self.assertNotIn("test_secret", result.stdout + result.stderr)
-        self.assertEqual(len(self.calls()), 2)
         self.assertEqual(self.calls()[-1][-2:], ["config", "--quiet"])
+        self.assertFalse(any(args[-3:] == ["up", "--detach", "vllm"] for args in self.calls()))
         self.assertEqual((self.repo / ".env").stat().st_mode & 0o777, 0o600)
 
     def test_detached_start_and_explicit_pull(self):
         self.recorder("docker")
         self.executable("uname", "import sys\nprint('Linux' if sys.argv[1] == '-s' else 'aarch64')\n")
         self.run_script("start.sh")
+        self.assertEqual(self.calls()[-2][-2:], ["build", "vllm"])
+        self.assertIn("--progress=plain", self.calls()[-2])
         self.assertEqual(self.calls()[-1][-3:], ["up", "--detach", "vllm"])
         self.assertFalse(any("pull" in args for args in self.calls()))
         self.capture.unlink()
@@ -219,11 +230,13 @@ class RecipeTests(unittest.TestCase):
     def test_lifecycle_helpers(self):
         self.recorder("docker")
         (self.repo / ".env").write_text("")
-        for script, tail in [("stop.sh", ["stop", "vllm"]),
-                             ("logs.sh", ["logs", "--follow", "--tail", "100", "vllm"]),
-                             ("status.sh", ["ps", "--all"])]:
-            self.run_script(script)
-            self.assertEqual(self.calls()[-1][-len(tail):], tail)
+        self.run_script("stop.sh")
+        self.assertEqual(self.calls()[-1][-2:], ["stop", "vllm"])
+        self.run_script("logs.sh")
+        self.assertEqual(self.calls()[-1][-6:], ["logs", "--follow", "--tail", "100", "--timestamps", "vllm"])
+        self.run_script("status.sh")
+        self.assertTrue(any(args[-2:] == ["ps", "--all"] for args in self.calls()))
+        self.assertEqual(self.calls()[-1][-5:], ["logs", "--tail", "20", "--timestamps", "vllm"])
 
 
 if __name__ == "__main__":

@@ -7,6 +7,7 @@ set -euo pipefail
 # The pinned Mistral fork scans FP8 scale headers with a local-directory
 # listing. A Hugging Face repo id is not a directory, so resolve Hub ids to
 # the cached snapshot and keep the public served name as the repo id.
+export PYTHONUNBUFFERED=1
 model_id="${MODEL:-mistralai/NemoChonk-Nano-95B-A7B-Preview}"
 revision="${MODEL_REVISION:-734979ee6f2e51b194a223139ce58b00f7a6dde2}"
 checkpoint="$model_id"
@@ -14,21 +15,35 @@ served_model_name=""
 
 if [[ ! -d "$checkpoint" ]]; then
   echo "Resolving ${model_id} at revision ${revision} to a local checkpoint directory."
-  checkpoint="$(
-    MODEL_ID="$model_id" MODEL_REVISION="$revision" python3 - <<'PY'
+  echo 'The first download is about 63 GB; progress is printed below.'
+  path_file="$(mktemp)"
+  MODEL_ID="$model_id" MODEL_REVISION="$revision" SNAPSHOT_PATH_FILE="$path_file" python3 -u - <<'PY'
 import os
 import sys
 
 from huggingface_hub import snapshot_download
+from tqdm.auto import tqdm
+
+class FlushTqdm(tqdm):
+    """Keep Hub download bars visible in Docker logs, which are not a TTY."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs["disable"] = False
+        kwargs["file"] = sys.stderr
+        super().__init__(*args, **kwargs)
 
 path = snapshot_download(
     repo_id=os.environ["MODEL_ID"],
     revision=os.environ["MODEL_REVISION"],
     token=os.environ.get("HF_TOKEN") or None,
+    tqdm_class=FlushTqdm,
 )
-sys.stdout.write(path)
+with open(os.environ["SNAPSHOT_PATH_FILE"], "w", encoding="utf-8") as handle:
+    handle.write(path)
+print(f"Checkpoint ready at {path}", flush=True)
 PY
-  )"
+  checkpoint="$(cat "$path_file")"
+  rm -f "$path_file"
   if [[ ! -d "$checkpoint" ]]; then
     echo "Checkpoint download did not produce a directory: ${checkpoint}" >&2
     exit 1

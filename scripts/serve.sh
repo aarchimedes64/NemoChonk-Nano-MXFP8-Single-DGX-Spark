@@ -69,7 +69,7 @@ args=(
   --load-format mistral
   --tensor-parallel-size 1
   --enable-prefix-caching
-  --max-model-len "${MAX_MODEL_LEN:-262144}"
+  --max-model-len "${MAX_MODEL_LEN:-524288}"
   --max-num-seqs "${MAX_NUM_SEQS:-8}"
   --gpu-memory-utilization "${GPU_MEMORY_UTILIZATION:-0.75}"
   --kv-cache-dtype "$kv_cache_dtype"

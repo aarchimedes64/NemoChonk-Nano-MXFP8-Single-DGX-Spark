@@ -109,7 +109,7 @@ class RecipeTests(unittest.TestCase):
             "--host": "0.0.0.0", "--port": "8888", "--revision": REVISION,
             "--tokenizer-mode": "mistral", "--config-format": "mistral",
             "--load-format": "mistral",
-            "--tensor-parallel-size": "1", "--max-model-len": "262144",
+            "--tensor-parallel-size": "1", "--max-model-len": "524288",
             "--max-num-seqs": "8", "--gpu-memory-utilization": "0.75",
             "--kv-cache-dtype": "bfloat16",
             "--reasoning-parser": "mistral", "--tool-call-parser": "mistral",
@@ -177,7 +177,7 @@ class RecipeTests(unittest.TestCase):
         expected = {
             "MODEL": "mistralai/NemoChonk-Nano-95B-A7B-Preview",
             "MODEL_REVISION": REVISION,
-            "MAX_MODEL_LEN": "262144",
+            "MAX_MODEL_LEN": "524288",
             "MAX_NUM_SEQS": "8",
             "GPU_MEMORY_UTILIZATION": "0.75",
             "KV_CACHE_DTYPE": "bfloat16",
@@ -218,6 +218,7 @@ class RecipeTests(unittest.TestCase):
         self.assertIn("git apply --verbose -p0 /tmp/sm12x-gb10.patch", dockerfile)
         self.assertIn("git apply --verbose -p0 /tmp/online-mxfp8.patch", dockerfile)
         self.assertIn("ARG INSTALL_MODE=source", dockerfile)
+        self.assertIn("libdw-dev", dockerfile)
         self.assertIn("is_device_capability_family(120)", patch)
         self.assertIn("capability.major in (9, 10, 12)", patch)
         self.assertIn("VLLM_ML5_ONLINE_MXFP8", online)

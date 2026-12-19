@@ -22,8 +22,9 @@ ARG TORCH_CUDA_ARCH_LIST=12.1
 
 # The vllm/vllm-openai base ships Python and the CUDA toolkit but no git,
 # which both the clone below and VLLM_USE_PRECOMPILED's wheel resolution need.
+# DeepGEMM's DeepJIT headers include elfutils/libdwfl.h, which libdw-dev provides.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends git ca-certificates patch \
+ && apt-get install -y --no-install-recommends git ca-certificates patch libdw-dev \
  && rm -rf /var/lib/apt/lists/*
 
 COPY docker/sm12x-gb10.patch /tmp/sm12x-gb10.patch
